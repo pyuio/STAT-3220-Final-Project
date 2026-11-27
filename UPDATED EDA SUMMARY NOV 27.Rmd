@@ -1,0 +1,223 @@
+---
+title: "99% Confidence, 1% Skill" 
+author: "Prathik, Noah, Rochi, Zile"
+fontsize: 12pt
+geometry: margin=1in
+urlcolor: black
+output: pdf_document
+header-includes:
+- \usepackage{setspace}
+- \onehalfspacing
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, highlight=FALSE, comment=NA, warnings=FALSE,message=FALSE)
+```
+
+```{r, echo=FALSE, warning=FALSE,results=FALSE}
+## Use this chunk for reading in packages.
+library(car)
+library(corrplot)
+library(Hmisc)
+library(olsrr)
+library(MASS)
+library(glmtoolbox)
+library(ggplot2)
+library(blorr)
+## Use this chunk for reading in the data, combining the data, and any other major data cleaning that is not relevant to show.
+RedZone <- read.csv("https://raw.githubusercontent.com/pyuio/STAT-3220-Final-Project/refs/heads/main/nfl_2025_redzone_q4.csv", header = T)
+names(RedZone)
+head(RedZone)
+## Remove the ## before all code.
+```
+
+\newpage
+
+## Introduction
+
+We will be studying 2025 NFL 4th Quarter Red Zone offenses by creating a logistic regression model that predicts the probability of the pass. This is a particularly interesting topic because the NFL has experienced recent change when it comes to Red Zone offensive success. According to Sports Info Solutions, Red Zone success rate hit a ten year low in 2024. This was primarily caused by a historically low Red Zone Passing success rate, as rushing success rates have remained mostly stable over the last ten years. We suspect that this trend may have changed play calling decisions during the 2025 season. Furthermore, in retrospect the NFL did indeed see general changes in play calling during the 2025 season. Teams shifted towards heavier sets (12+ personnel), with the Seahawks, the eventual Super Bowl Champions, and Rams, the NFC runners-up, leading the charge (ESPN). 13 personnel specifically experienced the most growth in 2025 (PFF). This is particularly interesting, however, as the actual efficiency, by EPA, of the formation did not increase from 2024 to 2025 (Sharp Football Analysis). These trends indicate the importance of personnel is predicting the pre-snap probability of the snap.
+
+## Data Summary
+
+### Metadata Description
+
+### EDA Summary
+
+The response, dropback, is binary, so logistic regression is appropriate. Of the 150 plays, 76 (50.7%) were drop backs and 74 (49.3%) were designed runs (Appendix C, response bar plot), so the classes are nearly perfectly balanced. With all three interactions included, the full model has 15 coefficients (5 quantitative predictors, 2 for personnel, 2 for down_group, 1 for crunch_time, 2 for distance × down, 1 for lead × crunch time, and 2 for distance × personnel). That gives about 4.9 events per coefficient (74/15), so we will be cautious about overfitting and consider dropping weak predictors and interactions in this step. Additionally, plays from the same team and game may not be fully independent, which we treat as a limitation.
+
+Distance (ydstogo) is higher on drop backs, with a mean of 7.18 yards versus 6.55 on runs (medians 8 and 6.5; Appendix C, boxplot). The first quartile differs most (4.75 vs 3), consistent with short-yardage plays being run, while the third quartile is 10 for both groups. Distance is only weakly correlated with the other quantitative predictors.
+
+Lead (score_differential) shows a clear difference. Offenses that dropped back were typically trailing, with a mean lead of -6.59 points (median -10, IQR -17 to 7), while offenses that ran were typically even or ahead, with a mean of +0.77 (median 0, IQR -6.75 to 7.75; Appendix C, boxplot). This supports a negative relationship between lead and drop back probability. Lead is moderately correlated with spread (r = 0.615) and drop back success (r = 0.402), and weakly with rush success (r = 0.140).
+
+Spread (offense_spread) shows a similar but weaker pattern. The mean spread was -0.38 on drop backs versus +1.41 on runs (medians -1.5 and 2.5), so underdogs passed somewhat more. Spread is correlated with lead (r = 0.615), drop back success (r = 0.436), and rush success (r = 0.257), and is essentially uncorrelated with distance (r = 0.043).
+
+Drop back success rate (dropback_sr) separates the classes only slightly. The mean was 45.35 on drop backs versus 46.58 on runs (medians 45.39 and 47.12). It is moderately correlated with rush success (r = 0.438), spread (r = 0.436), and lead (r = 0.402), so it has some overlap with other predictors.
+
+Rush success rate (rush_sr) is nearly identical across the two classes, with a mean of 41.99 on drop backs versus 42.64 on runs (medians 42.22 and 42.45). It is correlated with drop back success (r = 0.438) and spread (r = 0.257), so it too has some overlap with other predictors.
+
+Personnel shows the clearest categorical relationship with the response. The drop back rate was 59.3% (54 of 91) for 11_Light, 39.4% (13 of 33) for 12, and 34.6% (9 of 26) for heavy (Appendix C, personnel mosaic plot). The drop back rate falls as tight ends are added, as we initially expected. However, it is important to keep in mind that 11_Light makes up 60.7% of plays, while heavy has only 26 plays.
+
+Down (down_group) is associated with play type, but not monotonically. The drop back rate was 48.3% on 1st down (29 of 60), 42.0% on 2nd (21 of 50), and 65.0% on 3rd/4th (26 of 40; Appendix C, down mosaic plot). Later downs are associated with more passing, but 2nd down is not higher than 1st.
+
+Crunch time (crunch_time) shows no marginal relationship with the response. The drop back rate was 50.5% (46 of 91) outside crunch time and 50.8% (30 of 59) inside it (Appendix C, crunch time mosaic plot).
+
+We explored three interactions (Appendix C, interaction plots). Each plot shows the mean of the quantitative variable by group for drop backs and rushes, so the gap between the lines is the drop back versus run difference in that variable.
+
+- Distance × down: Mean distance falls with later downs for both play types (drop backs from about 8.9 to 7.1 to 5.3 yards, runs from about 8.4 to 5.4 to 4.6). Drop backs sit above runs at every down, but the gap is small on 1st down (about 0.4), largest on 2nd (about 1.7), and about 0.7 on 3rd/4th. The lines are not parallel but never cross, so this is weak, inconclusive evidence for an interaction.
+- Lead × crunch time: Mean lead is lower in crunch time for both play types (drop backs from about -5.3 to -8.4, runs from about +1.4 to -0.2). The lines are roughly parallel, with the gap widening only slightly, so there is little evidence of an interaction.
+- Distance × personnel: This is the strongest of the three interactions because we can see the lines crossing. In 11_Light, runs have a slightly longer mean distance than drop backs (about 7.2 vs 6.9), but in 12 drop backs are much longer (about 9.1 vs 6.8), and in heavy they are longer again (about 6.5 vs 4.8).
+
+We assessed multicollinearity using variance inflation factors from a model with the five quantitative predictors. All VIFs were between 1.02 and 1.76 (ydstogo 1.02, score_differential 1.69, dropback_sr 1.47, rush_sr 1.24, offense_spread 1.76), well below the cutoff of 3, as well as the cutoff of 10. The strongest pairwise correlation was between score differential and spread (r = 0.615), which is expected since favored teams tend to lead, but it did not inflate the variances enough to be a concern, so no variables were removed.
+
+Overall, the exploration suggests game situation, especially score differential, has the clearest relationship with whether a red zone offense dropped back in the fourth quarter of the 2025 season. Personnel and down also show relationships in the expected direction. Crunch time and the two success rates show little marginal relationship with the response.
+
+```{r, echo=FALSE, warning=FALSE,results=FALSE}
+## Use this code chunk can be used to execute any functions or summaries
+## that will not be included in your output such as correlations or 5 number summaries
+
+# Full model
+model <- glm(
+  dropback ~ ydstogo + score_differential + dropback_sr + rush_sr +
+    offense_spread,
+  data = RedZone,
+  family = binomial
+)
+
+# Calculate VIF
+mod1vif<-round(vif(model),3)
+mod1vif
+```
+```{r, echo=FALSE, warning=FALSE,results=FALSE}
+redcor <- round(cor(RedZone[, c("ydstogo", "score_differential", "dropback_sr",
+                                "rush_sr", "offense_spread")]), 4)
+redcor
+corrplot(redcor)
+```
+
+## Analysis and Results
+
+```{r, echo=FALSE, warning=FALSE,results=FALSE}
+## This code chunk can be used to execute any functions or summaries that will not be included in your output
+
+```
+
+
+## Conclusions
+
+\newpage
+
+## Appendix A: Data Dictionary
+
+| Variable Name | Abbreviated Name | Description |
+|:-------------:|:----------------:|:-----------:|
+|Variable 1|Var1|This is the first variable.|
+|Variable 2|Var2|This is the second variable.|
+
+\newpage
+
+## Appendix B: Data Rows
+
+```{r, echo=FALSE}
+# Use head() function to output first several rows
+
+```
+
+\newpage
+
+### Appendix C: Exploratory Data Analysis
+
+```{r, echo=FALSE}
+## Use this code  to include the relevant plots from EDA
+## This should NOT be a dump of all of your plots and outputs.
+## Refer to the Rmarkdown guide for sizing information on your plots
+
+# This partition is optional, but can be useful for a simple way to resize your plots
+par(mfrow=c(2,3),pin=c(1,1),mar=c(7.1,4.1,3,1))
+
+#Quantitative - ydstogo
+boxplot(ydstogo~dropback, data=RedZone)
+tapply(RedZone$ydstogo,RedZone$dropback,summary)
+
+#Quantitative - score differential
+boxplot(score_differential~dropback, data=RedZone)
+tapply(RedZone$score_differential,RedZone$dropback,summary)
+
+#Quantitative - offense spread
+boxplot(offense_spread~dropback, data=RedZone)
+tapply(RedZone$offense_spread,RedZone$dropback,summary)
+
+#Quantitative - dropback success rate
+boxplot(dropback_sr~dropback, data=RedZone)
+tapply(RedZone$dropback_sr,RedZone$dropback,summary)
+
+#Quantitative - rush success rate
+boxplot(rush_sr~dropback, data=RedZone)
+tapply(RedZone$rush_sr,RedZone$dropback,summary)
+
+#Qualitative - personnel
+RedZone$personnel<-factor(RedZone$personnel)
+levels(RedZone$personnel)<-c("11_Light","12", "heavy")
+mosaicplot(dropback~personnel,data=RedZone)
+table(RedZone$personnel,RedZone$dropback)
+prop.table(table(RedZone$personnel,RedZone$dropback),margin=2)
+
+#Qualitative - down_group
+RedZone$down_group<-factor(RedZone$down_group)
+levels(RedZone$down_group)<-c("1st","2nd", "3rd_4th")
+mosaicplot(dropback~down_group,data=RedZone)
+table(RedZone$down_group,RedZone$dropback)
+prop.table(table(RedZone$down_group,RedZone$dropback),margin=2)
+
+#Qualitative - crunch_time
+RedZone$crunch_time<-factor(RedZone$crunch_time)
+mosaicplot(dropback~crunch_time,data=RedZone)
+table(RedZone$crunch_time,RedZone$dropback)
+prop.table(table(RedZone$crunch_time,RedZone$dropback),margin=2)
+
+#Response variable - dropback
+barplot(table(RedZone$dropback), xlab="Play Type (0 = Run, 1 = Dropback)", ylab="Number of Plays", main="Distribution of Red Zone Play Calls")
+
+# Interaction - ydstogo and down_group, by play type
+RedZone$play_type <- factor(RedZone$dropback, levels = c(0, 1), labels = c("Rush", "Dropback"))
+
+interaction.plot(RedZone$down_group, RedZone$play_type, RedZone$ydstogo, fun = mean, trace.label = "Play Type",
+                 xlab = "Down", ylab = "Mean Yards to Go",main = "Interaction Plot Yards to Go X Down")
+
+# Interaction - score_differential and crunch_time, by play type
+interaction.plot(RedZone$crunch_time, RedZone$play_type, RedZone$score_differential, fun = mean,
+                 trace.label = "Play Type",
+                 xlab = "Crunch Time", ylab = "Mean Lead (Score Differential)",
+                 main = "Interaction Plot Lead X Crunch Time")
+
+# Interaction - ydstogo and personnel, by play type
+interaction.plot(RedZone$personnel, RedZone$play_type, RedZone$ydstogo, fun = mean,
+                 trace.label = "Play Type",
+                 xlab = "Personnel", ylab = "Mean Yards to Go",
+                 main = "Interaction Plot Yards to Go X Personnel")
+```
+
+\newpage
+
+## Appendix D: Final Model Output and Plots
+
+```{r, echo=FALSE, warning=FALSE,results=FALSE}
+## This code chunk can be used to execute any functions or summaries that will not be included in your output
+
+```
+
+```{r, echo=FALSE}
+## Use this section to output the summary of your final model
+## Include the relevant plots from assumptions and your additional techniques
+## This should NOT be a dump of all of your plots and outputs.
+## Refer to the Rmarkdown guide for sizing information on your plots
+```
+
+\newpage
+
+## Appendix E: References
+
+### Background References
+
+### Data Sources
+
+### Additional Help
