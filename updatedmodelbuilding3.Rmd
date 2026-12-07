@@ -1,0 +1,391 @@
+---
+title: "99% Confidence, 1% Skill" 
+author: "Prathik, Noah, Rochi, Zile"
+fontsize: 12pt
+geometry: margin=1in
+urlcolor: black
+output: pdf_document
+header-includes:
+- \usepackage{setspace}
+- \onehalfspacing
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, highlight=FALSE, comment=NA, warning=FALSE,message=FALSE)
+```
+
+```{r, echo=FALSE, warning=FALSE,results=FALSE}
+## Use this chunk for reading in packages.
+library(car)
+library(corrplot)
+library(Hmisc)
+library(olsrr)
+library(MASS)
+library(glmtoolbox)
+library(ggplot2)
+library(blorr)
+library(glmnet)   # LASSO (added technique)
+
+## Use this chunk for reading in the data, combining the data, and any other major data cleaning that is not relevant to show.
+RedZone <- read.csv("https://raw.githubusercontent.com/pyuio/STAT-3220-Final-Project/refs/heads/main/nfl_2025_redzone_q4.csv", header = T)
+names(RedZone)
+head(RedZone)
+
+#Levels
+RedZone$personnel   <- factor(RedZone$personnel, levels = c("11_light","12","heavy"), labels = c("11_Light","12","heavy"))
+RedZone$down_group  <- factor(RedZone$down_group, levels = c("1st","2nd","3rd_4th"))
+RedZone$crunch_time <- factor(RedZone$crunch_time, levels = c(0,1))
+
+#Binning
+RedZone$ydstogo_group <- cut(RedZone$ydstogo, breaks=c(0,3,6,9,Inf), labels=c("1-3 yds","4-6 yds","7-9 yds","10+ yds"))
+RedZone$lead_group <- cut(RedZone$score_differential,breaks=c(-Inf,-9,0,8,Inf), labels=c("Trailing 9+","Trailing 1-8 / Tied","Leading 1-8","Leading 9+")) 
+```
+
+\newpage
+
+## Introduction
+
+We will be studying 2025 NFL 4th Quarter Red Zone offenses by creating a logistic regression model that predicts the probability of a drop back by the quarterback or designated pass play. This is an interesting topic because the NFL has experienced recent change when it comes to Red Zone offensive success. According to Sports Info Solutions, Red Zone success rate hit a ten year low in 2024. This was mainly caused by a historically low Red Zone Passing success rate, as rushing success rates have remained mostly stable over the last ten years. We suspect that this trend may have influenced play calling decisions during the 2025 season. Furthermore, in review the NFL did indeed see general changes in play calling during the 2025 season. Teams shifted towards heavier sets (12+ personnel), with the Seahawks, the eventual Super Bowl Champions, and Rams, the NFC runners-up, being the leaders of this (ESPN). 13 personnel specifically experienced the most growth in 2025 (PFF). This is interesting as the actual efficiency (by EPA) of the formation did not increase from 2024 to 2025 (Sharp Football Analysis). These trends indicate the importance of personnel in predicting pre-snap probability of a dropback. Beyond this variable, we would expect score differential to play an incredibly important role, as leading teams would theoretically be more likely to run the ball in order to chew down the clock. Finally, we would expect the down to be a good predictor, as just generally teams pass the ball more on 3rd down and beyond as passing more often leads to chunk yardage that converts. This leads us to three research questions:
+
+1.  Is there a positive relationship between the probability of a pass and light personnel (11 Light) usage? Similarly, is there a negative relationship between the probability of a pass and heavy personnel (12, Heavy) usage?
+
+2.  Is there a negative relationship between an offense's score differential and the probability of a pass?
+
+3.  Are later downs (3rd and 4th) associated with a greater probability of passing?
+
+## Data Summary
+
+### Metadata Description
+
+The NFLVerse is published data directly sourced and compiled from the NFL. They collect all data on a down-to-down basis based directly on what happens during the play. Thus, as it is sourced directly from the NFL itself, there are next to no concerns with the quality or reliability of the data. However, we slightly manipulated the data in order to make it fit for logistic regression. This was done for some of the qualitative variables in the data. Specifically, we created the "crunch_time" variable to denote plays that happen within the last five minutes of the game. For "personnel," we reduced the number of levels down to three as there are technically many different types of personnel, but many are very similar in purpose, thus the three reduced levels focus on the most common personnel types and include the similar groupings in the same level.
+
+### EDA Summary
+
+The response, dropback, is binary, so logistic regression is appropriate. Of the 150 plays, 76 (50.7%) were drop backs and 74 (49.3%) were designed runs (Appendix C, response bar plot), so the classes are nearly perfectly balanced. With all three interactions included, the full model has 15 coefficients (5 quantitative predictors, 2 for personnel, 2 for down_group, 1 for crunch_time, 2 for distance × down, 1 for lead × crunch time, and 2 for distance × personnel). That gives about 4.9 events per coefficient (74/15), so we will be cautious about overfitting and consider dropping weak predictors and interactions in this step. Additionally, plays from the same team and game may not be fully independent, which we treat as a limitation.
+
+Distance (ydstogo) is higher on drop backs, with a mean of 7.18 yards versus 6.55 on runs (medians 8 and 6.5; Appendix C, boxplot). The first quartile differs most (4.75 vs 3), consistent with short-yardage plays being run, while the third quartile is 10 for both groups. Distance is only weakly correlated with the other quantitative predictors.
+
+Lead (score_differential) shows a clear difference. Offenses that dropped back were typically trailing, with a mean lead of -6.59 points (median -10, IQR -17 to 7), while offenses that ran were typically even or ahead, with a mean of +0.77 (median 0, IQR -6.75 to 7.75; Appendix C, boxplot). This supports a negative relationship between lead and drop back probability. Lead is moderately correlated with spread (r = 0.615) and drop back success (r = 0.402), and weakly with rush success (r = 0.140).
+
+Spread (offense_spread) shows a similar but weaker pattern. The mean spread was -0.38 on drop backs versus +1.41 on runs (medians -1.5 and 2.5), so underdogs passed somewhat more. Spread is correlated with lead (r = 0.615), drop back success (r = 0.436), and rush success (r = 0.257), and is essentially uncorrelated with distance (r = 0.043).
+
+Drop back success rate (dropback_sr) separates the classes only slightly. The mean was 45.35 on drop backs versus 46.58 on runs (medians 45.39 and 47.12). It is moderately correlated with rush success (r = 0.438), spread (r = 0.436), and lead (r = 0.402), so it has some overlap with other predictors.
+
+Rush success rate (rush_sr) is nearly identical across the two classes, with a mean of 41.99 on drop backs versus 42.64 on runs (medians 42.22 and 42.45). It is correlated with drop back success (r = 0.438) and spread (r = 0.257), so it too has some overlap with other predictors.
+
+Personnel shows the clearest categorical relationship with the response. The drop back rate was 59.3% (54 of 91) for 11_Light, 39.4% (13 of 33) for 12, and 34.6% (9 of 26) for heavy (Appendix C, personnel mosaic plot). The drop back rate falls as tight ends are added, as we initially expected. However, it is important to keep in mind that 11_Light makes up 60.7% of plays, while heavy has only 26 plays.
+
+Down (down_group) is associated with play type, but not monotonically. The drop back rate was 48.3% on 1st down (29 of 60), 42.0% on 2nd (21 of 50), and 65.0% on 3rd/4th (26 of 40; Appendix C, down mosaic plot). Later downs are associated with more passing, but 2nd down is not higher than 1st.
+
+Crunch time (crunch_time) shows no marginal relationship with the response. The drop back rate was 50.5% (46 of 91) outside crunch time and 50.8% (30 of 59) inside it (Appendix C, crunch time mosaic plot).
+
+We explored three interactions (Appendix C, interaction plots). Each plot shows the mean of the quantitative variable by group for drop backs and rushes, so the gap between the lines is the drop back versus run difference in that variable.
+
+- Distance × down: Mean distance falls with later downs for both play types (drop backs from about 8.9 to 7.1 to 5.3 yards, runs from about 8.4 to 5.4 to 4.6). Drop backs sit above runs at every down, but the gap is small on 1st down (about 0.4), largest on 2nd (about 1.7), and about 0.7 on 3rd/4th. The lines are not parallel but never cross, so this is weak, inconclusive evidence for an interaction.
+- Lead × crunch time: Mean lead is lower in crunch time for both play types (drop backs from about -5.3 to -8.4, runs from about +1.4 to -0.2). The lines are roughly parallel, with the gap widening only slightly, so there is little evidence of an interaction.
+- Distance × personnel: This is the strongest of the three interactions because we can see the lines crossing. In 11_Light, runs have a slightly longer mean distance than drop backs (about 7.2 vs 6.9), but in 12 drop backs are much longer (about 9.1 vs 6.8), and in heavy they are longer again (about 6.5 vs 4.8).
+
+We assessed multicollinearity using variance inflation factors from a model with the five quantitative predictors. All VIFs were between 1.02 and 1.76 (ydstogo 1.02, score_differential 1.69, dropback_sr 1.47, rush_sr 1.24, offense_spread 1.76), well below the cutoff of 3, as well as the cutoff of 10. The strongest pairwise correlation was between score differential and spread (r = 0.615), which is expected since favored teams tend to lead, but it did not inflate the variances enough to be a concern, so no variables were removed.
+
+Overall, the exploration suggests game situation, especially score differential, has the clearest relationship with whether a red zone offense dropped back in the fourth quarter of the 2025 season. Personnel and down also show relationships in the expected direction. Crunch time and the two success rates show little marginal relationship with the response.
+
+```{r, echo=FALSE, warning=FALSE,results=FALSE}
+# Quantitative only model for VIF check
+model <- glm(dropback ~ ydstogo + score_differential + dropback_sr + rush_sr + offense_spread,data = RedZone,family = binomial)
+
+#  VIF
+mod1vif<-round(vif(model),3)
+mod1vif
+```
+
+```{r, echo=FALSE, warning=FALSE,results=FALSE}
+redcor <- round(cor(RedZone[, c("ydstogo", "score_differential", "dropback_sr","rush_sr", "offense_spread")]), 4)
+redcor
+corrplot(redcor)
+```
+
+## Analysis and Results
+
+Model Equation
+
+$$\begin{aligned}
+\pi^* = \ln\left(\frac{\pi}{1-\pi}\right) = \;& \beta_0 + \beta_1\, ydstogo + \beta_2\, score\_differential + \beta_3\, dropback\_sr \\
+& + \beta_4\, rush\_sr + \beta_5\, offense\_spread + \beta_6\, personnel12 + \beta_7\, personnelheavy \\
+& + \beta_8\, down\_group2nd + \beta_9\, down\_group3rd\_4th + \beta_{10}\, crunch\_time1 \\
+& + \beta_{11}\, ydstogo \cdot down\_group2nd + \beta_{12}\, ydstogo \cdot down\_group3rd\_4th \\
+& + \beta_{13}\, score\_differential \cdot crunch\_time1 \\
+& + \beta_{14}\, ydstogo \cdot personnel12 + \beta_{15}\, ydstogo \cdot personnelheavy
+\end{aligned}$$
+
+$\pi$ is the probability that a red zone play is a drop back, and $\pi^*$ is the log-odds of a drop back. The terms personnel12, personnelheavy, down_group2nd, down_group3rd_4th, and crunch_time1 are variables that represent the non base levels of the qualitative variables.
+
+Since dropback is binary, we used logistic regression fit with glm() using family = binomial. Before fitting, we set the base levels with factor(). For the response, 0 (which is a run) is the failure group so the model can be be seen as estimating the probability of a dropback. For the qualitative predictors, the base levels are 11_Light personnel, 1st down, and when there is more than five minutes left crunch_time = 0. These are the base levels to which every coefficient is compared. Our model at this stage has all eight predictors along with the three interactions from our EDA (distance × down, lead × crunch time, and distance × personnel) which leads to 15 non intercept coefficients. We began with the full model because we need a complete model to compare the reduced ones later on to
+
+The coefficient table is on the log-odds scale (which is hard to read directly) so we also exponentiated the estimates and the likelihood 95% confidence intervals using exp(coefficients()) and exp(confint()). A coefficient $\hat{\beta}$ is the change in the log-odds of a dropback for a one-unit increase in that predictor while holding the others constant, and $e^{\hat{\beta}}$ is the factor the odds get multiplied by.
+
+Next, we checked whether the model explains the response using the likelihood ratio test (LRT) for model adequacy. The test statistic is null deviance minus the residual deviance (207.92 - 179.35 = 28.57) which compared to a chi-square distribution with 15 df. The null hypothesis is that all 15 slope coefficients are 0 also meaning the model is not adequate. The alternative is that at least one is not 0. The p-value is 0.0183, below $\alpha$ = 0.05, so we reject the null and conclude that the model is adequate at predicting the probability that a redzone play is a dropback.
+
+The overall test is significant, howveer none of the individual predictors look significant. In logistic regression, the hypothesis for each coefficient is $H_0$: $\beta_i$ = 0 which is the same as $H_0$: $e^{\beta_i}$ = 1. So a predictor is significant only if its log-odds interval excludes 0 which is equivalent to its odds interval excluding 1. In the output, every log-odds interval contains 0 and every odds interval contains 1. The closest call is personnel12, with a log-odds interval of (-5.131, 0.005) and an odds interval of (0.006, 1.005) which only just contains 1. The coefficient table reflects this as well as its smallest p-value is 0.0648 which is also for personnel12.
+
+However, these two results do not actually conflict. The adequacy test asks whether the predictors explain the response together while each interval asks whether an individual predictor adds something when the others are already in the model. With all of these terms the effects overlap, so it's hard to detect any single contribution when the group matters as a whole. Because these intervals are not a reliable basis for removing terms, we moved to testing individual terms. We tested the interactions first as a main effect can not be removed while an interaction involving it is in the model. Then we tested the success rates and offense spread which showed little separation in the EDA. Last, we tested the remaining main effects and treated the personnel and down_group as whole factors (2 df each) instead of testing each dummy variable by itself. We removed terms one at a time and refit after each removal. Once screening was done, we compared the reduced model to the intercept-only model and the full model to confirm it was adequate and that still had significant fit.
+
+We start with the three interactions and test each one with a drop-in-deviance test against the full model. None were significant as distance × down (G = 1.22, df = 2, p = 0.543), lead × crunch time (G = 2.29, df = 1, p = 0.131), and distance × personnel (G = 3.19, df = 2, p = 0.203). Testing all three together led to the same conclusion (G = 7.01, df = 5, p = 0.220) so we removed all five interaction coefficients. This matches our EDA, where only the distance × personnel plot showed crossing lines and even there a lot of the groups were small.
+
+Next, using the main-effects model, we tested the success rates and offense spread. As a group they did not significantly improve the model (G = 1.48, df = 3, p = 0.688) and neither was actually significant on its own (dropback_sr p = 0.297, rush_sr p = 0.985, offense_spread p = 0.471). Therefore, we removed all three. This matches the EDA in which the success rates were close to identical for both dropbacks and runs. It makes sense for spread which is moderately correlated with lead (r = 0.615) as much of the information it carries is already captured by score differential.
+
+We then screened the five remaining predictors one at a time. We removed the least significant term and re fit after each step. Crunch time was removed first (G = 0.02, df = 1, p = 0.896) and then distance (G = 1.75, df = 1, p = 0.186). After that, lead was significant (G = 6.43, df = 1, p = 0.011), but personnel (G = 3.72, df = 2, p = 0.156) and down (G = 3.92, df = 2, p = 0.141) were not. A true 0.05 cutoff would then leave lead as the only predictor. We chose to keep personnel and down because they are the main ideas of our first and third research questions. Keeping them also costs nearly nothing in fit as the AIC of the model with lead, personnel, and down is 201.59, compared with 201.31 for the lead-only model. Our final model is therefore
+
+$$\begin{aligned}
+\hat{\pi}^* = \;& 0.132 - 0.033\, score\_differential - 0.686\, personnel12 - 0.709\, personnelheavy \\
+& - 0.270\, down\_group2nd + 0.621\, down\_group3rd\_4th
+\end{aligned}$$
+We confirmed the final model is adequate by comparing it with the intercept-only model (G = 18.32, df = 5, p = 0.0026) so that at least one of its predictors is related to the probability of a dropback. We also compared it with the full model (G = 10.25, df = 10, p = 0.419). This test is not significant, meaning the terms we removed did not significantly improve the fit. In turn, we prefer the simpler model. The AIC fell from 211.35 for the full model to 201.59 for the final model.
+
+Score differential is the only predictor in which the confidence interval excludes 1. Holding personnel and down constant, each additional point of lead multiplies the odds of a drop back by 0.967 (95% CI: 0.941 to 0.993) about a 3.3% decrease per point. Over a 10-point lead, that works to odds of a drop back about 28% lower than in a tied game. This answers our second research question in which there is a significant negative relationship between an offense's score differential and the probability of a pass. For personnel, the odds of a drop back in 12 personnel were 0.504 times those in 11_Light (95% CI: 0.211 to 1.177), and in heavy personnel 0.492 times (95% CI: 0.182 to 1.268). Both estimates lead to where we expected, with adding tight ends cutting the odds of a pass roughly in half, but both intervals contain 1. So for our first research question, we do not find significant evidence of a relationship between personnel and the probability of a pass. For down, the odds of a drop back on 3rd or 4th down were 1.861 times those on 1st down (95% CI: 0.788 to 4.515), and on 2nd down 0.763 times (95% CI: 0.344 to 1.678). Later downs lean toward passing but the interval contains 1, so for our third research question we also lack significant evidence. With just 150 plays, including 26 in heavy personnel and 40 on 3rd or 4th down the power to detect these effects is limited, and the non significant results should not be read as evidence that no relationship exists.
+
+Finally, we checked the assumptions of logistic regression. The response is binary so the binomial model is appropriate. Independence is our main concern since plays by the same team in the same game are likely related and we treat this as a limitation. To check linearity of the log-odds in score differential, we split lead into five groups. The empirical logit falls steadily from about 1.14 for teams trailing by 16 or more to about -0.51 near a tied game then levels off around -0.57 for leading teams. That leveling suggests lead may matter less once a team is ahead, but adding a squared lead term was not significant (p = 0.783) so a linear term is reasonable. Multicollinearity is not a concern because the final model has only one quantitative predictor. For outliers and influential points, the largest Cook's distance was 0.035 which is below the common cutoff of 0.5. Only one standardized residual exceeded 2 in absolute value (play 68) which is fewer than we would expect by chance with 150 plays and the highest leverage value (0.089) was only just above the 2 p/n cutoff of 0.08 so we did not remove any observations. Lastly, the Hosmer–Lemeshow goodness-of-fit test using ten groups (HL = 2.64, df = 8, p = 0.955) gives no evidence that the model fits poorly.
+
+Added technique: LASSO. As our added technique, we used LASSO (least absolute shrinkage and selection operator) logistic regression as an independent check on our variable selection. LASSO fits the model while penalizing the sum of the absolute values of the coefficients, with the strength of the penalty set by a tuning parameter $\lambda$. As $\lambda$ increases, the coefficients push toward 0 and the ones that contribute least are set exactly to 0 so the method selects variables on its own. This suits our project because, with only 150 plays and about 4.9 events per coefficient in the full model, ordinary estimates are unstable and our manual screening left close calls on personnel and down. The method is commonly introduced for linear regression (GeeksforGeeks, 2025), and glmnet extends it to logistic regression with the binomial family (Friedman et al., 2010). We used the glmnet package with family = "binomial" and alpha = 1 entering all eight main effects (ten columns once personnel and down are coded as dummy variables which glmnet standardizes automatically). We left out the interactions, since none were significant and LASSO could keep an interaction while dropping its main effects. We chose $\lambda$ with 10-fold cross-validation using binomial deviance as the error measure, and compared two choices: $\lambda_{min}$. This gives the lowest cross-validated deviance, and $\lambda_{1se}$ the largest $\lambda$ within one standard error of that minimum is the more conservative choice.
+
+At $\lambda_{min}$ = 0.068, LASSO kept only two terms, score differential (coefficient -0.018) and 3rd/4th down (0.114), and set the other eight to zero, including both personnel dummies. At $\lambda_{1se}$ = 0.131, it set every coefficient to zero (Appendix D). Because the cross-validation results depend on how the plays are randomly split into folds, we repeated the process with 50 different random seeds. At $\lambda_{min}$, score differential was kept in every run and 3rd/4th down in 94% of runs, while the personnel dummies, 2nd down, distance, and drop back success rate were each kept in only half, and rush success rate, spread, and crunch time were never kept. These results agree with our manual screening: lead is the clearest predictor, 3rd/4th down is next, and the evidence for personnel is weak. The fact that $\lambda_{1se}$ removes every predictor, and that the cross-validated deviance at $\lambda_{min}$ (1.387) is only slightly lower than for the intercept-only model (1.412), shows that game situation explains only a modest part of play calling, so even our best model predicts drop backs only moderately well. Because LASSO shrinks its coefficients toward zero, we do not interpret them as odds ratios; our inference relies on the final logistic regression model, and LASSO serves as a check on which predictors matter.
+
+```{r, echo=FALSE, warning=FALSE,results=FALSE}
+## Model building (output not shown in the paper)
+
+# Quantitative Predictors
+quant <- glm(dropback ~ ydstogo + score_differential + dropback_sr + rush_sr + offense_spread, data = RedZone, family = binomial)
+
+summary(quant)
+lltest<-quant$null.deviance-quant$deviance
+lltest
+
+llpvalue<-1-pchisq(lltest,5)
+llpvalue
+           
+#Add Qualitative Predictors
+
+qual1 <- glm(dropback ~ score_differential + ydstogo + offense_spread +  personnel + down_group+ crunch_time, data = RedZone, family = binomial)
+summary(qual1)
+lltestqual1<-qual1$null.deviance-qual1$deviance
+llpvaluequal1<-1-pchisq(lltestqual1,8)
+llpvaluequal1
+
+qual <- glm(dropback ~ score_differential + ydstogo + offense_spread +  personnel + down_group, data = RedZone, family = binomial)
+
+summary(qual)
+
+lltest2<-qual$null.deviance-qual$deviance
+lltest2
+
+llpvalue2<-1-pchisq(lltest2,7)
+llpvalue2
+
+glmpersonnel <- glm(dropback ~ score_differential + ydstogo + offense_spread + down_group, data = RedZone, family = binomial)
+anova(glmpersonnel, qual, test = "Chisq")
+
+int <- glm(dropback ~ score_differential + ydstogo + offense_spread +  personnel + down_group + personnel*ydstogo, data = RedZone, family = binomial)
+summary(int)
+lltest3<-int$null.deviance-int$deviance
+lltest3
+
+llpvalue3<-1-pchisq(lltest3,9)
+llpvalue3
+
+anova(qual, int, test = "Chisq")
+
+AIC(qual)
+BIC(qual)
+AIC(int)
+BIC(int)
+hltest(qual)
+blr_confusion_matrix(qual)
+
+
+```
+
+```{r}
+play <- data.frame(
+  score_differential = -5,
+  ydstogo = 8,
+  offense_spread = -3.5,
+  personnel = qual$xlevels$personnel[1],
+  down_group = "3rd_4th"
+)
+
+p_dropback <- predict(qual, newdata = play, type = "response")
+p_dropback
+```
+
+```{install.packages("ggpubr")}
+library(ggpubr)
+
+qual_data <- model.frame(qual)
+num <- qual_data[c("score_differential", "ydstogo", "offense_spread")]
+logit <- qual$linear.predictors  
+long <- data.frame(
+  logit     = rep(logit, times = ncol(num)),
+  predictor = rep(names(num), each = nrow(num)),
+  value     = unlist(num, use.names = FALSE)
+)
+ggscatter(long, x = "logit", y = "value", size = 0.5, alpha = 0.4,
+          add = "loess", add.params = list(color = "#3a86d4")) +
+  ggplot2::facet_wrap(~ predictor, scales = "free_y") +
+  ggplot2::labs(x = "Fitted log-odds of a dropback", y = "Predictor value")
+
+```
+
+## Conclusions
+
+\newpage
+
+## Appendix A: Data Dictionary
+
+| Variable Name | Abbreviated Name | Description |
+|:----------------------:|:----------------------:|:----------------------:|
+| Drop Back | dropback | This is the response variable. It is a dummy variable where 1 denotes a drop back and 0 denotes a designed run. Therefore, if 1 it means the team tried to pass the ball, also including sacks and scrambles. If 0, the team handed the ball off or used a designed quarterback run. |
+| Distance | ydstogo | This is a quantitative explanatory variable that tells us how far the offense has to go to either get a first down or score a touchdown (if in a Down & Goal situation). |
+| Lead | score_differential | This is a quantitative variable that tells us how much the offense is leading the game by. It can be either positive or negative, where negative values denote the fact that the team is trailing. |
+| Drop Back Success | dropback_sr | This quantitative variable tells us the success rate of the offense on drop backs. A "success" in the NFL is defined as a play that increases the number of points the offense is expected to score on that drive. Therefore, this variable acts as an indicator for the team's general success on drop backs. |
+| Rush Success | rush_sr | This quantitative variable tells us the success rate of the offense on designed runs. A "success" in the NFL is defined as a play that increases the number of points the offense is expected to score on that drive. Therefore, this variable acts as an indicator for the team's general success on runs. |
+| Spread | offense_spread | This is a quantitative variable that tells us by how many points the offense was favored by going into the game. A negative value indicates that the offensive team was expected to lose the game. Therefore, this variable acts as a proxy for the relative strength of the offensive team. |
+| Crunch Time | crunch_time | This qualitative variable denotes if the play takes place within the last five minutes of the game. 1 means the play took place with under five minutes remaining, 0 means there was more than five minutes remaining. The reason we include this variable is because with less than five minutes remaining, the clock stops when the offense goes out of bounds. Therefore, we believe strategy could change if there remains less than five minutes. |
+| Personnel | personnel | This qualitative variable tells the personnel the offense shows before the snap. In simple terms, personnel is the type of players the offense includes on the field. We are using three levels for this variable: 11_Light (Base), 12, and heavy. 11_Light means there is no more than one Tight End (TE) on the field. 12 Means there is two TEs. Heavy means there are three or more TEs. TEs are often used for run blocking, so we suppose that as we go from 11 to 12 to heavy, the probability of a drop back decreases. |
+| Down | down_group | This qualitative variable tells us which down the play took place on. There are three levels: 1st, 2nd, and 3rd/4th. We have decided to combine 3rd and 4th down because the objective on both downs is very similar as offenses are focused on getting the necessary yards to convert the down. |
+
+\newpage
+
+## Appendix B: Data Rows
+
+```{r, echo=FALSE}
+# Use head() function to output first several rows
+head(RedZone)
+```
+
+\newpage
+
+## Appendix C: Exploratory Data Analysis
+
+```{r, echo=FALSE}
+## Use this code  to include the relevant plots from EDA
+## This should NOT be a dump of all of your plots and outputs.
+## Refer to the Rmarkdown guide for sizing information on your plots
+
+# This partition is optional, but can be useful for a simple way to resize your plots
+par(mfrow=c(2,3),pin=c(1,1),mar=c(7.1,4.1,3,1))
+
+#Quantitative - ydstogo
+boxplot(ydstogo~dropback, data=RedZone)
+
+#Quantitative - score differential
+boxplot(score_differential~dropback, data=RedZone)
+
+#Quantitative - offense spread
+boxplot(offense_spread~dropback, data=RedZone)
+
+#Quantitative - dropback success rate
+boxplot(dropback_sr~dropback, data=RedZone)
+
+#Quantitative - rush success rate
+boxplot(rush_sr~dropback, data=RedZone)
+
+#Qualitative - personnel
+mosaicplot(dropback~personnel,data=RedZone)
+
+#Qualitative - down_group
+mosaicplot(dropback~down_group,data=RedZone)
+
+#Qualitative - crunch_time
+mosaicplot(dropback~crunch_time,data=RedZone)
+
+#Interaction - ydstogo and down_group
+interaction.plot(RedZone$down_group, RedZone$ydstogo_group, RedZone$dropback, fun=mean, trace.label="Yards to Go", xlab="Down", ylab="Mean Dropback (Pass Rate)", main="Interaction Plot Yards to Go X Down")
+
+#Interaction - score_differential and crunch_time
+interaction.plot(RedZone$crunch_time, RedZone$lead_group, RedZone$dropback, fun=mean, trace.label="Lead", xlab="Crunch Time", ylab="Mean Dropback (Pass Rate)", main="Interaction Plot Lead X Crunch Time")
+
+#Interaction - ydstogo and personnel
+interaction.plot(RedZone$ydstogo_group, RedZone$personnel, RedZone$dropback, fun=mean, trace.label="Personnel",xlab="Yards to Go",ylab="Mean Dropback (Pass Rate)",main="Interaction Plot Personnel X Yards to Go")
+
+#Response variable - dropback
+barplot(table(RedZone$dropback), xlab="Play Type (0 = Run, 1 = Dropback)", ylab="Number of Plays", main="Distribution of Red Zone Play Calls")
+
+```
+
+\newpage
+
+## Appendix D: Final Model Output and Plots
+
+```{r, echo=FALSE}
+# Final model
+summary(final)
+
+# Odds ratios with 95% likelihood confidence intervals
+round(cbind(OddsRatio = exp(coef(final)), exp(confint(final))), 3)
+
+# Final model vs intercept-only vs full model
+anova(null, final, test = "Chisq")
+anova(final, full, test = "Chisq")
+AIC(full, final)
+
+# Hosmer Lemeshow goodness of fit test
+hltest(final)
+```
+
+```{r, echo=FALSE, fig.height=3.5, fig.width=10}
+par(mfrow = c(1, 3))
+
+# Linearity check
+lead_bin <- cut(RedZone$score_differential, quantile(RedZone$score_differential, probs = seq(0, 1, 0.2)), include.lowest = TRUE)
+emp_logit <- tapply(RedZone$dropback, lead_bin, function(y) log((sum(y) + 0.5) / (length(y) - sum(y) + 0.5)))
+mean_lead <- tapply(RedZone$score_differential, lead_bin, mean)
+plot(mean_lead, emp_logit, type = "b", pch = 19, xlab = "Mean Lead in Group", ylab = "Empirical Logit of Drop Back", main = "Linearity Check")
+
+# Influence diagnostics
+# Cook's distance
+plot(final, which = 4)   
+# Residuals vs leverage
+plot(final, which = 5)   
+```
+
+```{r, echo=FALSE}
+# Added technique: LASSO coefficients at lambda.min and lambda.1se
+lasso_coefs <- cbind(as.matrix(coef(lasso_cv, s = "lambda.min")), as.matrix(coef(lasso_cv, s = "lambda.1se")))
+colnames(lasso_coefs) <- c("lambda.min", "lambda.1se")
+round(lasso_coefs, 4)
+```
+
+```{r, echo=FALSE, fig.height=3.5, fig.width=10}
+par(mfrow = c(1, 2))
+plot(lasso_cv, main = "LASSO: 10 Fold CV Deviance\n\n")
+plot(lasso_cv$glmnet.fit, xvar = "lambda", label = TRUE, main = "LASSO Coefficient Paths\n\n")
+```
+
+\newpage
+
+## Appendix E: References
+
+### Background References
+
+Barnwell, B. (2026, May 13). *Can more NFL teams copy the Rams' TE-heavy offense in 2026?* ESPN. <https://www.espn.com/nfl/story/_/id/48750958/2026-nfl-tight-ends-13-personnel-rams-mcvay-trends-draft-jumbo-barnwell>
+
+Bodiford, N. (2026, May 27). *NFL personnel trends: How heavier groupings are shrinking the fantasy flex pool*. PFF. <https://www.pff.com/news/fantasy-football-nfl-personnel-trends-how-heavier-groupings-are-shrinking-the-fantasy-flex-pool>
+
+Sharp Football Analysis. (2026, November 17). *NFL offensive personnel usage, all 32 teams* [Interactive table]. Retrieved November 20, 2026, from <https://www.sharpfootballanalysis.com/stats-nfl/nfl-offensive-personnel/>
+
+Weaver, J. (2024, September 26). *Study: What's going on with red zone offense?* Sports Info Solutions. <https://www.sportsinfosolutions.com/2024/09/26/study-whats-going-on-with-red-zone-offense/>
+
+### Data Sources
+
+Baldwin, B., & Carl, S. (n.d.). *RBSDM stats* [Interactive dashboard]. Retrieved November 20, 2026, from <https://rbsdm.com>
+
+nflverse. (n.d.). *NFL play-by-play data* [Data set]. GitHub. Retrieved November 20, 2026, from <https://github.com/nflverse/nflverse-data/releases/tag/pbp>
+
+### Added Technique Reference
+
+GeeksforGeeks. (2025, July 9). *Lasso regression in R programming*. <https://www.geeksforgeeks.org/r-language/lasso-regression-in-r-programming/>
+
+Friedman, J., Hastie, T., & Tibshirani, R. (2010). Regularization paths for generalized linear models via coordinate descent. *Journal of Statistical Software, 33*(1), 1–22. <https://www.jstatsoft.org/article/view/v033i01>
+
+### Additional Help
+
+We utilized Visual Studio Code and Python to help us combine csv files and scan through our data.
